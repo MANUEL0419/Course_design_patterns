@@ -1,90 +1,100 @@
-from flask import Flask, request
-from flask_restful import Resource, Api, reqparse
-import json
-from utils.database_connection import DatabaseConnection
+from flask import request
+from flask_restful import Resource, reqparse
+from services.category_service import CategoryService
+from utils.auth_utils import require_auth
+from config.constants import HTTPStatus, Messages
 
-def is_valid_token(token):
-    return token == 'abcd1234'
 
 class CategoriesResource(Resource):
+    """Categories endpoint."""
+    
     def __init__(self):
-
-        self.db = DatabaseConnection('db.json')
-        self.db.connect()
-
-        self.categories_data = self.db.get_categories()
-        self.parser = reqparse.RequestParser()
-
+        self.category_service = CategoryService()
+    
+    @require_auth
     def get(self, category_id=None):
-        token = request.headers.get('Authorization')
-        if not token:
-            return { 'message': 'Unauthorized acces token not found'}, 401
-        if not is_valid_token(token):
-           return { 'message': 'Unauthorized invalid token'}, 401
-
-        if category_id is not None:
-            category = next((p for p in self.categories_data if p['id'] == category_id), None)
-            if category is not None:
-                return category
-            else:
-                return {'message': 'Category not found'}, 404
-         
-        return self.categories_data 
-
-    def post(self):
-        token = request.headers.get('Authorization')
-        if not token:
-            return { 'message': 'Unauthorized acces token not found'}, 401
-        if not is_valid_token(token):
-           return { 'message': 'Unauthorized invalid token'}, 401
-
-        self.parser.add_argument('name', type=str, required=True, help='Name of the category')
- 
-        args = self.parser.parse_args()
-        print("*****",args)
-        new_category_name = args['name']
-        if not new_category_name:
-            return {'message': 'Category name is required'}, 400
-
-        categories = self.categories_data
-        if new_category_name in categories:
-            return {'message': 'Category already exists'}, 400
-
-        new_category = {
-                'id': len(self.categories_data) + 1,
-                'name': new_category_name
-        }
-
-        categories.append(new_category)
-        self.categories_data = categories
+        """Get categories."""
+        try:
+            if category_id is not None:
+                category = self.category_service.get_category_by_id(category_id)
+                
+                if not category:
+                    return {
+                        'message': Messages.CATEGORY_NOT_FOUND
+                    }, HTTPStatus.NOT_FOUND
+                
+                return category.to_dict(), HTTPStatus.OK
+            
+            # Get all categories
+            categories = self.category_service.get_all_categories()
+            return [c.to_dict() for c in categories], HTTPStatus.OK
         
-        self.db.add_category(new_category)
-
-        return {'message': 'Category added successfully'}, 201
-
+        except Exception as e:
+            return {
+                'message': f'Error retrieving categories: {str(e)}'
+            }, HTTPStatus.INTERNAL_SERVER_ERROR
+    
+    @require_auth
+    def post(self):
+        """Create new category."""
+        parser = reqparse.RequestParser()
+        parser.add_argument('name', type=str, required=True, 
+                          help='Name of the category is required')
+        
+        try:
+            args = parser.parse_args()
+            
+            # Delegate to service
+            category = self.category_service.create_category(name=args['name'])
+            
+            return {
+                'message': Messages.CATEGORY_ADDED,
+                'category': category.to_dict()
+            }, HTTPStatus.CREATED
+        
+        except ValueError as e:
+            return {
+                'message': str(e)
+            }, HTTPStatus.BAD_REQUEST
+        
+        except Exception as e:
+            return {
+                'message': f'Error creating category: {str(e)}'
+            }, HTTPStatus.INTERNAL_SERVER_ERROR
+    
+    @require_auth
     def delete(self):
-        token = request.headers.get('Authorization')
-        if not token:
-            return { 'message': 'Unauthorized acces token not found'}, 401
-        if not is_valid_token(token):
-           return { 'message': 'Unauthorized invalid token'}, 401
-
-        args = self.parser.parse_args()
-        self.parser.add_argument('name', type=str, required=True, help='Name of the category')
-        args = self.parser.parse_args()
-        category_name = args['name']
- 
-        if not category_name:
-            return {'message': 'Category name is required'}, 400
-
-        category_to_remove = next((cat for cat in self.categories_data if cat["name"] == category_name), None)
-
-        if category_to_remove is None:
-            return {'message': 'Category not found'}, 404
-        else:
-            categories = [cat for cat in self.categories_data if cat["name"] != category_to_remove]
-            self.categories_data = categories
-            self.db.remove_category(category_name)
-
-            return {'message': 'Category removed successfully'}, 200
-
+        """
+        Delete category.
+        
+        MEJORA: Validación de reglas de negocio en el servicio
+        """
+        parser = reqparse.RequestParser()
+        parser.add_argument('name', type=str, required=True, 
+                          help='Name of the category is required')
+        
+        try:
+            args = parser.parse_args()
+            
+            # Delegate to service (includes business rule validation)
+            deleted = self.category_service.delete_category_by_name(args['name'])
+            
+            if deleted:
+                return {
+                    'message': Messages.CATEGORY_DELETED
+                }, HTTPStatus.OK
+            
+            return {
+                'message': Messages.CATEGORY_NOT_FOUND
+            }, HTTPStatus.NOT_FOUND
+        
+        except ValueError as e:
+            # Business rule violation (e.g., has products)
+            return {
+                'message': str(e)
+            }, HTTPStatus.BAD_REQUEST
+        
+        except Exception as e:
+            return {
+                'message': f'Error deleting category: {str(e)}'
+            }, HTTPStatus.INTERNAL_SERVER_ERROR
